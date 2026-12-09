@@ -67,6 +67,10 @@ func (s *HTTPProxyServer) acceptLoop() {
 
 func (s *HTTPProxyServer) handleClient(clientConn net.Conn) {
 	defer clientConn.Close()
+	if tcpConn, ok := clientConn.(*net.TCPConn); ok {
+		_ = tcpConn.SetKeepAlive(true)
+		_ = tcpConn.SetKeepAlivePeriod(15 * time.Second)
+	}
 
 	if s.dialer != nil {
 		locked, _ := s.dialer.IsAuthLocked()
@@ -131,15 +135,13 @@ func (s *HTTPProxyServer) handleClient(clientConn net.Conn) {
 				return
 			}
 
-			_ = clientConn.SetReadDeadline(time.Now().Add(2 * time.Second))
-			peekBuf := make([]byte, 4096)
-			n, err := reader.Read(peekBuf)
+			_ = clientConn.SetReadDeadline(time.Now().Add(3 * time.Second))
+			clientData, err := ReadTLSClientHello(reader)
 			_ = clientConn.SetReadDeadline(time.Time{})
-			if err != nil || n == 0 {
+			if err != nil || len(clientData) == 0 {
 				return
 			}
 
-			clientData := peekBuf[:n]
 			sni := ExtractSNI(clientData)
 			if sni != "" {
 				target = net.JoinHostPort(sni, "443")
@@ -163,7 +165,7 @@ func (s *HTTPProxyServer) handleClient(clientConn net.Conn) {
 				return
 			}
 
-			traffic.CountingPipe(clientConn, remoteConn)
+			traffic.CountingPipe(&bufferedConn{Conn: clientConn, reader: reader}, remoteConn)
 			return
 		}
 

@@ -5,7 +5,9 @@ package sysproxy
 import (
 	"fmt"
 	"os/exec"
+	"strings"
 	"syscall"
+	"unsafe"
 
 	"golang.org/x/sys/windows/registry"
 
@@ -15,11 +17,16 @@ import (
 var (
 	wininet                 = syscall.NewLazyDLL("wininet.dll")
 	procInternetSetOptionW  = wininet.NewProc("InternetSetOptionW")
+	user32                  = syscall.NewLazyDLL("user32.dll")
+	procSendMessageTimeoutW = user32.NewProc("SendMessageTimeoutW")
 )
 
 const (
 	INTERNET_OPTION_SETTINGS_CHANGED = 39
 	INTERNET_OPTION_REFRESH          = 37
+	HWND_BROADCAST                   = 0xFFFF
+	WM_SETTINGCHANGE                 = 0x001A
+	SMTO_ABORTIFHUNG                 = 0x0002
 )
 
 // EnableSystemProxy sets Windows system proxy to local HTTP (8081) and SOCKS5 (1080).
@@ -66,9 +73,6 @@ func EnableSystemProxy(httpPort, socksPort int) error {
 
 	// Enable UWP AppContainer Loopback Exemption for Microsoft Store
 	EnableUWPStoreExemption()
-
-	// Automatically set console environment variables (CMD, PowerShell, Git, curl, npm, pip)
-	SetConsoleEnvironmentProxies(httpPort, socksPort)
 	return nil
 }
 
@@ -110,7 +114,6 @@ func RemoveConsoleEnvironmentProxies() {
 	if err != nil {
 		return
 	}
-	defer k.Close()
 
 	_ = k.DeleteValue("HTTP_PROXY")
 	_ = k.DeleteValue("HTTPS_PROXY")
@@ -120,6 +123,35 @@ func RemoveConsoleEnvironmentProxies() {
 	_ = k.DeleteValue("all_proxy")
 	_ = k.DeleteValue("NO_PROXY")
 	_ = k.DeleteValue("no_proxy")
+	k.Close()
+
+	broadcastEnvironmentChange()
+}
+
+// cleanStaleLocalEnvProxies removes any leftover 127.0.0.1 proxy environment
+// variables left in HKCU\Environment by older sessions without touching any
+// user-defined corporate proxies.
+func cleanStaleLocalEnvProxies() {
+	k, err := registry.OpenKey(registry.CURRENT_USER, `Environment`, registry.SET_VALUE|registry.QUERY_VALUE)
+	if err != nil {
+		return
+	}
+	changed := false
+	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"} {
+		if val, _, gErr := k.GetStringValue(name); gErr == nil && strings.Contains(val, "127.0.0.1:") {
+			if dErr := k.DeleteValue(name); dErr == nil {
+				changed = true
+			}
+		}
+	}
+	if changed {
+		_ = k.DeleteValue("NO_PROXY")
+		_ = k.DeleteValue("no_proxy")
+	}
+	k.Close()
+	if changed {
+		broadcastEnvironmentChange()
+	}
 }
 
 // DisableSystemProxy restores the proxy configuration captured by
@@ -131,6 +163,8 @@ func DisableSystemProxy() error {
 			return fmt.Errorf("no se pudo restaurar el proxy original: %w", rerr)
 		}
 		_ = appstate.Remove(proxyStateFile)
+		cleanStaleLocalEnvProxies()
+		flushDNSQuiet()
 		return nil
 	}
 
@@ -143,12 +177,38 @@ func DisableSystemProxy() error {
 	_ = k.SetDWordValue("ProxyEnable", 0)
 	refreshWinINet()
 
-	// Clear console environment variables
+	// Clear any stale console environment variables
 	RemoveConsoleEnvironmentProxies()
+	flushDNSQuiet()
 	return nil
 }
 
 func refreshWinINet() {
 	_, _, _ = procInternetSetOptionW.Call(0, INTERNET_OPTION_SETTINGS_CHANGED, 0, 0)
 	_, _, _ = procInternetSetOptionW.Call(0, INTERNET_OPTION_REFRESH, 0, 0)
+}
+
+func broadcastEnvironmentChange() {
+	envPtr, err := syscall.UTF16PtrFromString("Environment")
+	if err != nil {
+		return
+	}
+	_, _, _ = procSendMessageTimeoutW.Call(
+		HWND_BROADCAST,
+		WM_SETTINGCHANGE,
+		0,
+		uintptr(unsafe.Pointer(envPtr)),
+		SMTO_ABORTIFHUNG,
+		2000,
+		0,
+	)
+}
+
+func flushDNSQuiet() {
+	cmd := exec.Command("ipconfig", "/flushdns")
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: 0x08000000,
+	}
+	_ = cmd.Run()
 }

@@ -23,6 +23,7 @@ const (
 var consoleProxyVars = []string{
 	"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
 	"http_proxy", "https_proxy", "all_proxy",
+	"NO_PROXY", "no_proxy",
 }
 
 // registryValue records whether a value existed at all, so a value that was
@@ -160,6 +161,7 @@ func (s *proxyState) restore() error {
 				_ = applyString(envKey, name, v)
 			}
 			envKey.Close()
+			broadcastEnvironmentChange()
 		}
 	}
 

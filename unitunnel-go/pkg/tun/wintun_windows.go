@@ -267,6 +267,10 @@ func OpenWintun(cfg *config.Config, onLog func(string)) (*WintunDevice, error) {
 	dev.routesConfigured = true
 	setupSuccess = true
 
+	if err := enableQUICBlockRule(); err == nil && onLog != nil {
+		onLog("✓ Protección anti-QUIC (UDP 443) activa: navegadores forzados a TCP estable.")
+	}
+
 	if onLog != nil {
 		onLog(fmt.Sprintf("✓ [VPN L3] Adaptador '%s' activo (%s). Todo el tráfico del sistema redirigido.", adapterName, tunIP))
 	}
@@ -341,8 +345,31 @@ func (w *WintunDevice) Close() error {
 		_ = runHidden("netsh", "interface", "ip", "delete", "address", fmt.Sprintf("name=\"%s\"", w.Name), "addr="+w.tunIP)
 	}
 
-	// 4. Clear stale DNS cache
+	// 4. Remove temporary QUIC (UDP 443) firewall rule
+	disableQUICBlockRule()
+
+	// 5. Clear stale DNS cache
 	_ = runHidden("ipconfig", "/flushdns")
 
 	return nil
+}
+
+const quicBlockRuleName = "UniTunnel-Block-QUIC"
+
+func enableQUICBlockRule() error {
+	disableQUICBlockRule()
+	return runHidden("netsh", "advfirewall", "firewall", "add", "rule",
+		"name="+quicBlockRuleName,
+		"dir=out",
+		"action=block",
+		"protocol=UDP",
+		"remoteport=443",
+		"enable=yes",
+	)
+}
+
+func disableQUICBlockRule() {
+	_ = runHidden("netsh", "advfirewall", "firewall", "delete", "rule",
+		"name="+quicBlockRuleName,
+	)
 }

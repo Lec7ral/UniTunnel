@@ -66,6 +66,10 @@ func (s *SOCKS5Server) acceptLoop() {
 
 func (s *SOCKS5Server) handleClient(conn net.Conn) {
 	defer conn.Close()
+	if tcpConn, ok := conn.(*net.TCPConn); ok {
+		_ = tcpConn.SetKeepAlive(true)
+		_ = tcpConn.SetKeepAlivePeriod(15 * time.Second)
+	}
 
 	// If authentication is locked to protect the user's AD account, reject early
 	if s.dialer != nil {
@@ -162,15 +166,13 @@ func (s *SOCKS5Server) handleClient(conn net.Conn) {
 			return
 		}
 
-		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-		peekBuf := make([]byte, 4096)
-		n, err := conn.Read(peekBuf)
+		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		clientData, err := ReadTLSClientHello(conn)
 		_ = conn.SetReadDeadline(time.Time{})
-		if err != nil || n == 0 {
+		if err != nil || len(clientData) == 0 {
 			return
 		}
 
-		clientData := peekBuf[:n]
 		sni := ExtractSNI(clientData)
 		if sni != "" {
 			target = net.JoinHostPort(sni, strconv.Itoa(int(port)))

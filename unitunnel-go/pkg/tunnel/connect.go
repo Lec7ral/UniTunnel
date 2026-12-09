@@ -268,7 +268,11 @@ func (d *Dialer) Dial(network, targetAddr string) (net.Conn, error) {
 	}
 
 	proxyAddr := d.ProxyAddress()
-	conn, err := net.DialTimeout("tcp", proxyAddr, 10*time.Second)
+	dialer := &net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 15 * time.Second,
+	}
+	conn, err := dialer.Dial("tcp", proxyAddr)
 	if err != nil {
 		return nil, fmt.Errorf("error al conectar con el proxy universitario %s: %w", proxyAddr, err)
 	}

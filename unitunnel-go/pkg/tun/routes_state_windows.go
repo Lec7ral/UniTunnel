@@ -78,6 +78,8 @@ func CleanStaleRoutes(proxyHost, tunIP string) {
 	_ = proxyHost
 	_ = tunIP
 
+	disableQUICBlockRule()
+
 	var state routesState
 	if err := appstate.ReadJSON(routesStateFile, &state); err != nil {
 		return

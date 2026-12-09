@@ -2,10 +2,16 @@ package tunnel
 
 import (
 	"encoding/binary"
+	"io"
 	"net"
 	"strings"
 	"sync"
 	"time"
+)
+
+const (
+	dnsCacheTTL           = 4 * time.Hour
+	maxTLSClientHelloSize = 16 * 1024
 )
 
 // DNSCache stores bidirectional mappings between resolved IPs and their FQDN domain names
@@ -23,7 +29,7 @@ var globalDNSCache = &DNSCache{
 	ipToDom: make(map[string]dnsEntry),
 }
 
-// RecordDNSMapping saves an IP -> Domain association (default TTL: 30 minutes)
+// RecordDNSMapping saves an IP -> Domain association (default TTL: 4 hours)
 func RecordDNSMapping(ip, domain string) {
 	if ip == "" || domain == "" {
 		return
@@ -33,7 +39,7 @@ func RecordDNSMapping(ip, domain string) {
 
 	globalDNSCache.ipToDom[ip] = dnsEntry{
 		domain:    strings.TrimSuffix(domain, "."),
-		expiresAt: time.Now().Add(30 * time.Minute),
+		expiresAt: time.Now().Add(dnsCacheTTL),
 	}
 }
 
@@ -50,6 +56,43 @@ func LookupDomainByIP(ip string) string {
 		return ""
 	}
 	return entry.domain
+}
+
+// ReadTLSClientHello reads a complete TLS Handshake record from r so that
+// modern multi-segment ClientHello packets (e.g. Chrome X25519MLKEM768 or
+// large TLS 1.3 session tickets exceeding a 1460-byte MSS) are not truncated
+// before SNI extraction.
+func ReadTLSClientHello(r io.Reader) ([]byte, error) {
+	buf := make([]byte, maxTLSClientHelloSize)
+	n, err := r.Read(buf)
+	if n == 0 {
+		return nil, err
+	}
+
+	for n < 5 && buf[0] == 0x16 {
+		m, rErr := r.Read(buf[n:5])
+		n += m
+		if rErr != nil {
+			return buf[:n], nil
+		}
+	}
+
+	if n >= 5 && buf[0] == 0x16 && buf[1] == 0x03 {
+		recordLen := int(binary.BigEndian.Uint16(buf[3:5]))
+		totalLen := 5 + recordLen
+		if totalLen > maxTLSClientHelloSize {
+			totalLen = maxTLSClientHelloSize
+		}
+		for n < totalLen {
+			m, rErr := r.Read(buf[n:])
+			n += m
+			if rErr != nil {
+				break
+			}
+		}
+	}
+
+	return buf[:n], nil
 }
 
 // ExtractSNI parses the Server Name Indication (SNI) from a TLS ClientHello packet.
