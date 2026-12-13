@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"log"
 	"net"
 	"net/url"
 	"strconv"
@@ -118,12 +119,16 @@ func (s *AppService) WindowHide() {
 
 func (s *AppService) AddLog(category, msg string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	entry := fmt.Sprintf("[%s] [%s] %s", time.Now().Format("15:04:05"), category, msg)
 	s.logs = append(s.logs, entry)
 	if len(s.logs) > s.maxLogs {
 		s.logs = s.logs[len(s.logs)-s.maxLogs:]
 	}
+	s.mu.Unlock()
+
+	// The UI buffer dies with the process: mirror every entry into the debug
+	// log so a disconnection can be diagnosed after the fact.
+	log.Println(entry)
 }
 
 // GetConfig returns the full current configuration

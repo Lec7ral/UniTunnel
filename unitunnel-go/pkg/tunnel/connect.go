@@ -553,3 +553,17 @@ func (b *bufferedConn) Read(p []byte) (n int, err error) {
 	}
 	return b.Conn.Read(p)
 }
+
+// CloseWrite forwards the half-close to the wrapped connection.
+//
+// Without this method bufferedConn hides *net.TCPConn.CloseWrite from
+// halfCloseWrite, so a client FIN never reached Squid. The upstream CONNECT
+// stayed ESTABLISHED, the relay blocked forever in the download direction and
+// the local socket stayed in CLOSE_WAIT: every closed browser connection leaked
+// two sockets until Squid started refusing new ones.
+func (b *bufferedConn) CloseWrite() error {
+	if cw, ok := b.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return nil
+}
