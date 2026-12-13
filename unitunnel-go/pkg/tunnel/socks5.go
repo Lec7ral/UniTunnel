@@ -8,8 +8,6 @@ import (
 	"strconv"
 	"sync"
 	"time"
-
-	"unitunnel/pkg/traffic"
 )
 
 // SOCKS5Server runs a local SOCKS5 server that dials out via the authenticated HTTP CONNECT dialer
@@ -213,7 +211,7 @@ func (s *SOCKS5Server) handleClient(conn net.Conn) {
 			return
 		}
 
-		traffic.CountingPipe(conn, remoteConn)
+		Relay(conn, remoteConn, target, s.OnEvent)
 		return
 	}
 
@@ -252,5 +250,5 @@ func (s *SOCKS5Server) handleClient(conn net.Conn) {
 		return
 	}
 
-	traffic.CountingPipe(conn, remoteConn)
+	Relay(conn, remoteConn, target, s.OnEvent)
 }

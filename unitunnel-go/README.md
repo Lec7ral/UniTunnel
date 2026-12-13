@@ -91,7 +91,7 @@ Plantilla: `config.example.json`.
 | `local_socks_port`, `local_http_port` | Puertos locales del túnel (deben ser distintos). |
 | `capture_mode` | `tun` o `system_proxy`. |
 | `tun_name`, `tun_ipv4`, `tun_mask` | Identidad del adaptador Wintun. |
-| `tun_dns` | Lista separada por comas de resolvers DoH. |
+| `tun_dns` | Lista separada por comas de resolvers DoH. Usa **nombres** (`dns.google`), no IPs: Squid rechaza `CONNECT` a IPs numéricas. |
 | `bypass_routes` | CIDRs que **no** pasan por el túnel. |
 | `network_mode` | Perfil de red (`uci_cable`, `wifi_mobile`, `direct`). |
 | `quota_url` | Portal de cuota. Debe ser `https://` si hay credenciales. |

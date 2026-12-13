@@ -84,7 +84,7 @@ func DefaultConfig() *Config {
 		TunName:        "UniTunnel0",
 		TunIPv4:        "10.254.1.2",
 		TunMask:        "255.255.255.0",
-		TunDNS:         "1.1.1.1,8.8.8.8",
+		TunDNS:         "dns.google,cloudflare-dns.com",
 		BypassRoutes: []string{
 			"*uci.cu",
 			"10.0.0.0/8",

@@ -65,6 +65,18 @@ func (s *HTTPProxyServer) acceptLoop() {
 	}
 }
 
+// Relay pipes client<->remote and reports long-lived tunnels when they end.
+// Page loads finish in milliseconds and stay quiet; a WebSocket that lived for
+// minutes and then died left a trace in the log (target, duration, error), which
+// is exactly what is needed to tell a Squid idle timeout from a client reset.
+func Relay(client, remote net.Conn, target string, onLog func(string)) {
+	start := time.Now()
+	err := traffic.CountingPipe(client, remote)
+	if onLog != nil && time.Since(start) > 30*time.Second {
+		onLog(fmt.Sprintf("↯ Túnel %s cerrado tras %s (%v)", target, time.Since(start).Round(time.Second), err))
+	}
+}
+
 func (s *HTTPProxyServer) handleClient(clientConn net.Conn) {
 	defer clientConn.Close()
 	if tcpConn, ok := clientConn.(*net.TCPConn); ok {
@@ -122,7 +134,7 @@ func (s *HTTPProxyServer) handleClient(clientConn net.Conn) {
 			if _, err := clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
 				return
 			}
-			traffic.CountingPipe(clientConn, remoteConn)
+			Relay(clientConn, remoteConn, target, s.OnEvent)
 			return
 		}
 
@@ -165,7 +177,7 @@ func (s *HTTPProxyServer) handleClient(clientConn net.Conn) {
 				return
 			}
 
-			traffic.CountingPipe(&bufferedConn{Conn: clientConn, reader: reader}, remoteConn)
+			Relay(&bufferedConn{Conn: clientConn, reader: reader}, remoteConn, target, s.OnEvent)
 			return
 		}
 
@@ -184,7 +196,7 @@ func (s *HTTPProxyServer) handleClient(clientConn net.Conn) {
 			return
 		}
 
-		traffic.CountingPipe(clientConn, remoteConn)
+		Relay(clientConn, remoteConn, target, s.OnEvent)
 		return
 	}
 

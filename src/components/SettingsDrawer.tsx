@@ -624,7 +624,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                       type="text"
                       value={cfg.tun_dns}
                       onChange={(e) => setCfg({ ...cfg, tun_dns: e.target.value })}
-                      placeholder="1.1.1.1,8.8.8.8"
+                      placeholder="dns.google,cloudflare-dns.com"
                       className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 font-mono text-slate-200 focus:outline-none focus:border-cyan-500"
                     />
                   </div>

@@ -2,6 +2,7 @@ package tun
 
 import (
 	"fmt"
+	"net"
 	"strings"
 	"sync"
 
@@ -30,13 +31,32 @@ func NewEngine(cfg *config.Config, onLog func(string), onAuthError func(error)) 
 	}
 }
 
-// dohEndpoints turns cfg.TunDNS ("1.1.1.1,8.8.8.8") into RFC 8484 endpoints
-// (https://1.1.1.1/dns-query, ...), so the resolver list lives in config.json
+// defaultTunDNS are FQDNs on purpose: Squid's numeric_IPs ACL rejects
+// "CONNECT 1.1.1.1:443", so a DoH resolver given as a bare IP never answers.
+const defaultTunDNS = "dns.google,cloudflare-dns.com"
+
+// resolverAliases maps the well-known resolver IPs to their canonical DoH
+// hostnames, so a config.json written before this fix keeps working instead of
+// leaving UDP 53 black-holed.
+var resolverAliases = map[string]string{
+	"1.1.1.1": "cloudflare-dns.com",
+	"1.0.0.1": "cloudflare-dns.com",
+	"8.8.8.8": "dns.google",
+	"8.8.4.4": "dns.google",
+	"9.9.9.9": "dns.quad9.net",
+}
+
+// dohEndpoints turns cfg.TunDNS ("dns.google,9.9.9.9") into RFC 8484 endpoints
+// (https://dns.google/dns-query, ...), so the resolver list lives in config.json
 // instead of being hardcoded inside the DoH server.
-func dohEndpoints(cfg *config.Config) []string {
+//
+// Bare IPs that are not well-known resolvers are dropped (and reported through
+// onLog): they cannot be tunneled through Squid, and keeping them would make
+// every query wait for their timeout before trying the next resolver.
+func dohEndpoints(cfg *config.Config, onLog func(string)) []string {
 	raw := cfg.TunDNS
 	if strings.TrimSpace(raw) == "" {
-		raw = "1.1.1.1,8.8.8.8"
+		raw = defaultTunDNS
 	}
 
 	var endpoints []string
@@ -49,7 +69,23 @@ func dohEndpoints(cfg *config.Config) []string {
 			endpoints = append(endpoints, host)
 			continue
 		}
+		if ip := net.ParseIP(host); ip != nil {
+			alias, known := resolverAliases[ip.String()]
+			if !known {
+				if onLog != nil {
+					onLog(fmt.Sprintf("⚠ Resolver DoH ignorado: %s es una IP y Squid bloquea CONNECT a IPs numéricas; usa un nombre (p. ej. dns.google).", host))
+				}
+				continue
+			}
+			host = alias
+		}
 		endpoints = append(endpoints, fmt.Sprintf("https://%s/dns-query", host))
+	}
+
+	if len(endpoints) == 0 {
+		for _, host := range strings.Split(defaultTunDNS, ",") {
+			endpoints = append(endpoints, fmt.Sprintf("https://%s/dns-query", host))
+		}
 	}
 	return endpoints
 }
@@ -118,7 +154,7 @@ func (e *Engine) Start() error {
 	// In TUN mode DNS is not optional: without a working local resolver every
 	// name lookup fails, so abort and roll back the already-started listeners
 	// instead of leaving the machine half-configured.
-	e.dohSrv = tunnel.NewDoHServer(e.dialer, dohEndpoints(e.cfg))
+	e.dohSrv = tunnel.NewDoHServer(e.dialer, dohEndpoints(e.cfg, e.OnLog))
 	e.dohSrv.OnLog = e.OnLog
 	if err := e.dohSrv.Start("0.0.0.0:53"); err != nil {
 		e.dohSrv = nil

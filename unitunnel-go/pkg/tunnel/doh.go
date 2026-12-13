@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
@@ -41,10 +42,11 @@ func NewDoHServer(dialer *Dialer, endpoints []string) *DoHServer {
 	}
 
 	if len(endpoints) == 0 {
-		// Only used when the caller does not pass cfg.TunDNS.
+		// Only used when the caller does not pass cfg.TunDNS. FQDNs, not IPs:
+		// Squid rejects CONNECT to numeric IPs.
 		endpoints = []string{
-			"https://1.1.1.1/dns-query",
 			"https://dns.google/dns-query",
+			"https://cloudflare-dns.com/dns-query",
 		}
 	}
 
@@ -130,7 +132,12 @@ func (s *DoHServer) handleQuery(query []byte, clientAddr net.Addr) {
 	}
 
 	if err != nil || len(reply) == 0 {
-		return
+		// Answer SERVFAIL instead of staying silent: a black-holed query keeps
+		// the Windows resolver waiting ~2 s per attempt and then retries, which
+		// makes every name lookup (and every app reconnect) crawl.
+		if reply = servfail(query); len(reply) == 0 {
+			return
+		}
 	}
 
 	// Register IP -> Domain mapping in cache so TCP connections to these IPs know their real domain
@@ -141,6 +148,41 @@ func (s *DoHServer) handleQuery(query []byte, clientAddr net.Addr) {
 		_, _ = s.conn.WriteTo(reply, clientAddr)
 	}
 	s.mu.Unlock()
+}
+
+// servfail builds a minimal RFC 1035 SERVFAIL answer (header + question) from
+// the client query, so the OS resolver can fail over immediately instead of
+// waiting for a silent server.
+func servfail(query []byte) []byte {
+	if len(query) < 12 {
+		return nil
+	}
+	qdCount := int(binary.BigEndian.Uint16(query[4:6]))
+	end := 12
+	for i := 0; i < qdCount && end < len(query); i++ {
+		for end < len(query) {
+			length := int(query[end])
+			if length == 0 {
+				end++
+				break
+			}
+			if length&0xc0 == 0xc0 {
+				end += 2
+				break
+			}
+			end += 1 + length
+		}
+		end += 4 // QTYPE + QCLASS
+	}
+	if end > len(query) {
+		return nil
+	}
+
+	resp := append([]byte(nil), query[:end]...)
+	resp[2] = (resp[2] | 0x80) &^ 0x02 // QR=1 (response), keep opcode
+	resp[3] = (resp[3] & 0xf0) | 0x02  // RCODE=2 (SERVFAIL)
+	copy(resp[6:12], []byte{0, 0, 0, 0, 0, 0})
+	return resp
 }
 
 func (s *DoHServer) resolveDoH(endpoint string, query []byte) ([]byte, error) {
