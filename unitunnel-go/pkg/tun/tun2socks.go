@@ -3,6 +3,7 @@ package tun
 import (
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -139,6 +140,7 @@ func (e *Engine) Start() error {
 	httpAddr := fmt.Sprintf("127.0.0.1:%d", httpPort)
 	e.httpSrv = tunnel.NewHTTPProxyServer(httpAddr, e.dialer)
 	e.httpSrv.OnEvent = e.OnLog
+	e.httpSrv.Upstream = net.JoinHostPort(e.cfg.ProxyHost, strconv.Itoa(e.cfg.ProxyPort))
 
 	if err := e.httpSrv.Start(); err != nil {
 		e.socksSrv.Stop()

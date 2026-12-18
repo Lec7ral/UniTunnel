@@ -21,6 +21,9 @@ type HTTPProxyServer struct {
 	mu       sync.Mutex
 	running  bool
 	OnEvent  func(msg string)
+	// Upstream is the campus Squid ("host:port") that the PAC returns for
+	// WhatsApp, so the browser keeps authenticating against it itself.
+	Upstream string
 }
 
 func NewHTTPProxyServer(addr string, dialer *Dialer) *HTTPProxyServer {
@@ -28,6 +31,36 @@ func NewHTTPProxyServer(addr string, dialer *Dialer) *HTTPProxyServer {
 		addr:   addr,
 		dialer: dialer,
 	}
+}
+
+// pacScript sends WhatsApp straight to the campus proxy (the browser then
+// prompts for credentials, which is the only setup where its WebSocket works)
+// and everything else through our local proxy.
+func (s *HTTPProxyServer) pacScript() string {
+	upstream := s.Upstream
+	if upstream == "" {
+		upstream = "10.0.0.1:8080"
+	}
+	_, localPort, err := net.SplitHostPort(s.addr)
+	if err != nil {
+		localPort = "8081"
+	}
+	return fmt.Sprintf(`function FindProxyForURL(url, host) {
+  var h = host.toLowerCase();
+  if (h == "whatsapp.com" || h == "web.whatsapp.com" ||
+      dnsDomainIs(h, ".whatsapp.com") || h == "whatsapp.net" ||
+      dnsDomainIs(h, ".whatsapp.net")) {
+    return "PROXY %s";
+  }
+  if (h == "localhost" || h == "uci.cu" || dnsDomainIs(h, ".uci.cu") ||
+      isInNet(h, "10.0.0.0", "255.0.0.0") ||
+      isInNet(h, "192.168.0.0", "255.255.0.0") ||
+      isInNet(h, "172.16.0.0", "255.240.0.0")) {
+    return "DIRECT";
+  }
+  return "PROXY 127.0.0.1:%s";
+}
+`, upstream, localPort)
 }
 
 func (s *HTTPProxyServer) Start() error {
@@ -99,6 +132,14 @@ func (s *HTTPProxyServer) handleClient(clientConn net.Conn) {
 		return
 	}
 
+	// The browser fetches the PAC directly (it is a URL, not a proxied
+	// request). Serve it from the same local port.
+	if req.Method == http.MethodGet && req.URL.Path == "/proxy.pac" {
+		body := s.pacScript()
+		fmt.Fprintf(clientConn, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
+		return
+	}
+
 	// Case 1: HTTPS CONNECT tunneling (used by browsers, Psiphon, and HTTPS clients)
 	if req.Method == http.MethodConnect {
 		target := req.Host
@@ -135,7 +176,10 @@ func (s *HTTPProxyServer) handleClient(clientConn net.Conn) {
 			if _, err := clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
 				return
 			}
-			Relay(clientConn, remoteConn, target, s.OnEvent)
+			// Use the buffered reader: http.ReadRequest may have already read
+			// bytes of the following TLS ClientHello into it. Relaying the raw
+			// conn would drop them and reset the tunnel.
+			Relay(&bufferedConn{Conn: clientConn, reader: reader}, remoteConn, target, s.OnEvent)
 			return
 		}
 
@@ -197,7 +241,7 @@ func (s *HTTPProxyServer) handleClient(clientConn net.Conn) {
 			return
 		}
 
-		Relay(clientConn, remoteConn, target, s.OnEvent)
+		Relay(&bufferedConn{Conn: clientConn, reader: reader}, remoteConn, target, s.OnEvent)
 		return
 	}
 
@@ -205,7 +249,7 @@ func (s *HTTPProxyServer) handleClient(clientConn net.Conn) {
 	if IsCampusBypass(req.Host) {
 		// Forward campus request directly without going through Squid
 		directTransport := &http.Transport{
-			Proxy: nil,
+			Proxy:                 nil,
 			ResponseHeaderTimeout: 15 * time.Second,
 		}
 		outReq := req.Clone(req.Context())

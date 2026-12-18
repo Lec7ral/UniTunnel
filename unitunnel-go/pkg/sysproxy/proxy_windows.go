@@ -68,6 +68,13 @@ func EnableSystemProxy(httpPort, socksPort int) error {
 	// Bypass local addresses and UCI intranet (*uci.cu, *.uci.cu)
 	_ = k.SetStringValue("ProxyOverride", "*uci.cu;*.uci.cu;localhost;127.*;10.*;192.168.*;172.16.*;<local>")
 
+	// A PAC decides per host: WhatsApp goes to the campus Squid (the browser
+	// authenticates there itself — the only way its WebSocket works), while
+	// everything else uses the local tunnel proxy.
+	if httpPort > 0 {
+		_ = k.SetStringValue("AutoConfigURL", fmt.Sprintf("http://127.0.0.1:%d/proxy.pac", httpPort))
+	}
+
 	// Refresh system settings
 	refreshWinINet()
 
