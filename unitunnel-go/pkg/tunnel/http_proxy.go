@@ -71,9 +71,10 @@ func (s *HTTPProxyServer) acceptLoop() {
 // is exactly what is needed to tell a Squid idle timeout from a client reset.
 func Relay(client, remote net.Conn, target string, onLog func(string)) {
 	start := time.Now()
-	err := traffic.CountingPipe(client, remote)
+	closedBy, err := traffic.CountingPipe(client, remote)
 	if onLog != nil && time.Since(start) > 30*time.Second {
-		onLog(fmt.Sprintf("↯ Túnel %s cerrado tras %s (%v)", target, time.Since(start).Round(time.Second), err))
+		onLog(fmt.Sprintf("↯ Túnel %s cerrado tras %s · primero en cerrar: %s (%v)",
+			target, time.Since(start).Round(time.Second), closedBy, err))
 	}
 }
 

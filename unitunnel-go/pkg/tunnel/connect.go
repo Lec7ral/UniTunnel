@@ -401,6 +401,19 @@ func (d *Dialer) negotiateConnect(conn net.Conn, targetAddr string, account *con
 				return nil, fmt.Errorf("destino %s bloqueado por política del proxy (HTTP 403 Forbidden)", targetAddr)
 			}
 
+			// Solo un 407 después del Type-3 significa credenciales rechazadas.
+			// Un 503 aquí es Squid sin poder alcanzar el destino
+			// (ERR_CONNECT_FAIL): culpar al usuario y bloquear la cuenta dejaría
+			// sin conexiones nuevas al primer sitio caído.
+			if resp2.statusCode != 407 {
+				errMsg := fmt.Sprintf("el proxy %s no pudo completar el CONNECT hacia %s (%s, HTTP %d)",
+					proxyAddr, targetAddr, serverDesc, resp2.statusCode)
+				if resp2.squidError != "" {
+					errMsg += fmt.Sprintf(" · Error Squid: %s", resp2.squidError)
+				}
+				return nil, errors.New(errMsg)
+			}
+
 			errMsg := fmt.Sprintf("autenticación NTLM rechazada por el proxy %s (%s, HTTP %d)",
 				proxyAddr, serverDesc, resp2.statusCode)
 			if resp2.squidError != "" {
@@ -491,7 +504,13 @@ func (d *Dialer) negotiateConnect(conn net.Conn, targetAddr string, account *con
 			errDesc += fmt.Sprintf(" [Squid: %s]", resp1.squidError)
 		}
 		authErr := fmt.Errorf("%s. Revisa tus credenciales.", errDesc)
-		d.tripAuthLock(authErr, "Proxy rechazó credenciales")
+		// El bloqueo es una protección anti-lockout del precheck. En una
+		// conexión normal, un 407 suelto no invalida las credenciales y bloquear
+		// aquí deja sin conexiones nuevas (WhatsApp no puede reconectar) hasta
+		// que el usuario se reconecta a mano.
+		if d.inPrecheck {
+			d.tripAuthLock(authErr, "Proxy rechazó credenciales")
+		}
 		return nil, authErr
 	}
 
